@@ -85,14 +85,15 @@ function App() {
   const upcoming = modes[nextMode(mode, rounds)].label;
   const roundsRemaining = roundsPerCycle - rounds;
   const inLongSession = roundsRemaining === 0;
-  const longSessionMinutes = modes.focus.minutes + modes.longBreak.minutes;
+  const breakMode = inLongSession ? "longBreak" : "shortBreak";
+  const sessionMinutes = modes.focus.minutes + modes[breakMode].minutes;
   const elapsedMinutes = progress * modes[mode].minutes
-    + (mode === "longBreak" ? modes.focus.minutes : 0);
-  const lineProgress = inLongSession ? Math.max(0, elapsedMinutes / longSessionMinutes) : 0;
+    + (mode === "focus" ? 0 : modes.focus.minutes);
+  const lineProgress = Math.max(0, elapsedMinutes / sessionMinutes);
   const linePercent = Math.floor(lineProgress * 100);
   const roundsLabel = roundsRemaining === 0
     ? `${roundsPerCycle} sessions complete. Long-break session ${linePercent}% complete.`
-    : `${roundsRemaining} ${roundsRemaining === 1 ? "session" : "sessions"} until long break`;
+    : `${roundsRemaining} ${roundsRemaining === 1 ? "session" : "sessions"} until long break. Current session ${linePercent}% complete.`;
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -229,22 +230,25 @@ function App() {
 
         <div
           className="round-marks"
+          style={{ "--active-session-fill": `${Math.max(0, progress) * 100}%` } as CSSProperties}
           role="progressbar"
           aria-label="Session progress"
           aria-valuemin={0}
           aria-valuemax={roundsPerCycle + 1}
-          aria-valuenow={rounds + (inLongSession ? linePercent / 100 : 0)}
+          aria-valuenow={rounds + linePercent / 100}
           aria-valuetext={roundsLabel}
         >
           <div className="short-session-marks">
             {Array.from({ length: roundsPerCycle }, (_, index) => (
-              <span key={index} data-completed={index < rounds} />
+              <span
+                className="session-mark"
+                key={index}
+                data-completed={index < rounds}
+                data-active={index === rounds}
+              />
             ))}
           </div>
-          <span
-            className="long-session-mark"
-            style={{ "--long-session-fill": `${lineProgress * 100}%` } as CSSProperties}
-          />
+          <span className="session-mark long-session-mark" data-active={inLongSession} />
         </div>
 
         <div className="visually-hidden" role="status">{timer.announcement}</div>

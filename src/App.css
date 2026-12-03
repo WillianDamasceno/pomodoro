@@ -26,7 +26,9 @@ button:focus-visible {
 }
 
 .app {
-  --accent: #ae3528;
+  --focus-fill: #ae3528;
+  --break-fill: #27644e;
+  --accent: var(--focus-fill);
   --accent-hover: #8f291e;
   --accent-soft: #f7e5dc;
   --dial-track: #e6ccc1;
@@ -41,7 +43,7 @@ button:focus-visible {
 }
 
 .app[data-mode="shortBreak"] {
-  --accent: #27644e;
+  --accent: var(--break-fill);
   --accent-hover: #1e503e;
   --accent-soft: #e5eee2;
   --dial-track: #c7d9ca;
@@ -205,31 +207,39 @@ button:focus-visible {
   gap: 0.36rem;
 }
 
-.short-session-marks span {
+.short-session-marks .session-mark {
   width: 1.1rem;
-  height: 0.28rem;
-  border-radius: 1rem;
-  background: var(--dial-track);
-}
-
-.short-session-marks span[data-completed="true"] {
-  background: var(--accent);
 }
 
 .long-session-mark {
   width: 100%;
+}
+
+.session-mark {
   height: 0.28rem;
   overflow: hidden;
   border-radius: 1rem;
   background: var(--dial-track);
 }
 
-.long-session-mark::before {
+.session-mark[data-completed="true"] {
+  background: var(--break-fill);
+}
+
+.session-mark[data-active="true"]::before {
   display: block;
-  width: var(--long-session-fill);
+  width: var(--active-session-fill);
   height: 100%;
-  background: var(--accent);
+  background: var(--focus-fill);
   content: "";
+}
+
+.app:not([data-mode="focus"]) .session-mark[data-active="true"] {
+  background: var(--focus-fill);
+}
+
+.app:not([data-mode="focus"]) .session-mark[data-active="true"]::before {
+  background: var(--break-fill);
 }
 
 .dev-footer {
