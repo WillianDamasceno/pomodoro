@@ -1,4 +1,6 @@
 import { useEffect, useState, type CSSProperties } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import "./App.css";
 
 const modes = {
@@ -8,6 +10,8 @@ const modes = {
 };
 
 type Mode = keyof typeof modes;
+const speeds = [1, 2, 4, 8, 16] as const;
+type Speed = (typeof speeds)[number];
 
 const modeOrder: Mode[] = ["focus", "shortBreak", "longBreak"];
 const roundsPerCycle = 3;
@@ -16,16 +20,18 @@ type Timer = {
   mode: Mode;
   remainingMs: number;
   deadline: number | null;
+  speed: Speed;
   rounds: number;
   pairedShortBreak: boolean;
   announcement: string;
 };
 
-function readyTimer(mode: Mode, rounds = 0, pairedShortBreak = false): Timer {
+function readyTimer(mode: Mode, speed: Speed = 1, rounds = 0, pairedShortBreak = false): Timer {
   return {
     mode,
     remainingMs: modes[mode].minutes * 60_000,
     deadline: null,
+    speed,
     rounds,
     pairedShortBreak,
     announcement: "",
@@ -39,17 +45,17 @@ function nextMode(mode: Mode, rounds: number): Mode {
 
 function advanceTimer(timer: Timer): Timer {
   const mode = nextMode(timer.mode, timer.rounds);
-  if (timer.pairedShortBreak) return readyTimer(mode, timer.rounds + 1);
+  if (timer.pairedShortBreak) return readyTimer(mode, timer.speed, timer.rounds + 1);
   if (timer.mode === "longBreak" && timer.rounds === roundsPerCycle) {
-    return readyTimer(mode);
+    return readyTimer(mode, timer.speed);
   }
-  return readyTimer(mode, timer.rounds, mode === "shortBreak");
+  return readyTimer(mode, timer.speed, timer.rounds, mode === "shortBreak");
 }
 
 function updateTimer(timer: Timer, now: number): Timer {
   if (timer.deadline === null) return timer;
 
-  const remainingMs = timer.deadline - now;
+  const remainingMs = (timer.deadline - now) * timer.speed;
   if (remainingMs > 0) return { ...timer, remainingMs };
 
   const next = advanceTimer(timer);
@@ -59,9 +65,21 @@ function updateTimer(timer: Timer, now: number): Timer {
   };
 }
 
+function changeSpeed(timer: Timer, speed: Speed, now: number): Timer {
+  if (timer.speed === speed) return timer;
+
+  const updated = updateTimer(timer, now);
+  return {
+    ...updated,
+    speed,
+    deadline: updated.deadline === null ? null : now + updated.remainingMs / speed,
+  };
+}
+
 function App() {
   const [timer, setTimer] = useState(() => readyTimer("focus"));
-  const { deadline, mode, remainingMs, rounds } = timer;
+  const [devMode, setDevMode] = useState(false);
+  const { deadline, mode, remainingMs, rounds, speed } = timer;
   const isRunning = deadline !== null;
   const totalMs = modes[mode].minutes * 60_000;
   const seconds = Math.ceil(remainingMs / 1000);
@@ -87,6 +105,43 @@ function App() {
     : roundsLabel;
 
   useEffect(() => {
+    if (!isTauri()) return;
+
+    let disposed = false;
+    let receivedEvent = false;
+    let unlisten: UnlistenFn | undefined;
+
+    function applyDevMode(enabled: boolean) {
+      if (disposed) return;
+      setDevMode(enabled);
+      if (!enabled) {
+        const now = Date.now();
+        setTimer((current) => changeSpeed(current, 1, now));
+      }
+    }
+
+    async function connect() {
+      const stop = await listen<boolean>("dev-mode-changed", ({ payload }) => {
+        receivedEvent = true;
+        applyDevMode(payload);
+      });
+      if (disposed) {
+        stop();
+        return;
+      }
+      unlisten = stop;
+      const enabled = await invoke<boolean>("get_dev_mode");
+      if (!receivedEvent) applyDevMode(enabled);
+    }
+
+    connect().catch((error) => console.error("Could not connect to Dev Mode", error));
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
     if (deadline === null) return;
 
     function syncTimer() {
@@ -109,7 +164,7 @@ function App() {
     const now = Date.now();
     setTimer((current) => {
       if (current.deadline === null) {
-        return { ...current, deadline: now + current.remainingMs, announcement: "" };
+        return { ...current, deadline: now + current.remainingMs / current.speed, announcement: "" };
       }
 
       return { ...updateTimer(current, now), deadline: null };
@@ -136,7 +191,7 @@ function App() {
       const next = updated.mode === mode ? advanceTimer(updated) : updated;
       return {
         ...next,
-        deadline: now + next.remainingMs,
+        deadline: now + next.remainingMs / next.speed,
         announcement: `${modes[next.mode].label} started.`,
       };
     });
@@ -150,7 +205,16 @@ function App() {
 
       const finishedCycle = updated.mode === "longBreak" && updated.rounds === roundsPerCycle;
       const rounds = finishedCycle ? 0 : updated.rounds;
-      return readyTimer(next, rounds);
+      return readyTimer(next, updated.speed, rounds);
+    });
+  }
+
+  function cycleSpeed() {
+    const now = Date.now();
+    setTimer((current) => {
+      const nextIndex = (speeds.indexOf(current.speed) + 1) % speeds.length;
+      const nextSpeed = speeds[nextIndex];
+      return changeSpeed(current, nextSpeed, now);
     });
   }
 
@@ -221,6 +285,18 @@ function App() {
 
         <div className="visually-hidden" role="status">{timer.announcement}</div>
       </main>
+      {devMode && (
+        <footer className="dev-footer" aria-label="Dev Mode">
+          <button
+            className="secondary-button"
+            type="button"
+            onClick={cycleSpeed}
+            aria-label={`Timer speed ${speed}×. Click to change speed.`}
+          >
+            {speed}×
+          </button>
+        </footer>
+      )}
     </div>
   );
 }

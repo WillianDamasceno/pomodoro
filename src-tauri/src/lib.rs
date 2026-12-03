@@ -1,4 +1,13 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
+
+#[derive(Default)]
+struct DevMode(AtomicBool);
+
+#[tauri::command]
+fn get_dev_mode(dev_mode: tauri::State<'_, DevMode>) -> bool {
+    dev_mode.0.load(Ordering::Relaxed)
+}
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
@@ -9,6 +18,7 @@ fn greet(name: &str) -> String {
 #[cfg(target_os = "linux")]
 fn install_titlebar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     use gtk::{atk::prelude::AtkObjectExt, prelude::*};
+    use tauri::Emitter;
 
     let native_window = window.gtk_window()?;
     let titlebar = gtk::HeaderBar::new();
@@ -16,7 +26,17 @@ fn install_titlebar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     titlebar.set_show_close_button(true);
 
     let menu = gtk::Menu::new();
-    menu.append(&gtk::CheckMenuItem::with_label("Dev Mode"));
+    let dev_mode = gtk::CheckMenuItem::with_label("Dev Mode");
+    let app = window.app_handle().clone();
+    let target = tauri::EventTarget::webview_window(window.label());
+    dev_mode.connect_toggled(move |item| {
+        let enabled = item.is_active();
+        app.state::<DevMode>().0.store(enabled, Ordering::Relaxed);
+        if let Err(error) = app.emit_to(target.clone(), "dev-mode-changed", enabled) {
+            eprintln!("Failed to send Dev Mode change: {error}");
+        }
+    });
+    menu.append(&dev_mode);
     menu.show_all();
 
     let menu_button = gtk::MenuButton::new();
@@ -40,7 +60,8 @@ fn install_titlebar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .manage(DevMode::default())
+        .invoke_handler(tauri::generate_handler![greet, get_dev_mode])
         .setup(|app| {
             let window = app
                 .get_webview_window("main")
