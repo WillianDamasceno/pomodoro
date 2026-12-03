@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties, type MouseEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import "./App.css";
@@ -187,10 +187,10 @@ function App() {
     });
   }
 
-  function cycleSpeed() {
+  function cycleSpeed({ ctrlKey }: MouseEvent<HTMLButtonElement>) {
     const now = Date.now();
     setTimer((current) => {
-      const nextIndex = (speeds.indexOf(current.speed) + 1) % speeds.length;
+      const nextIndex = ctrlKey ? 0 : (speeds.indexOf(current.speed) + 1) % speeds.length;
       const nextSpeed = speeds[nextIndex];
       return changeSpeed(current, nextSpeed, now);
     });
@@ -255,7 +255,8 @@ function App() {
             className="secondary-button"
             type="button"
             onClick={cycleSpeed}
-            aria-label={`Timer speed ${speed}×. Click to change speed.`}
+            aria-label={`Timer speed ${speed}×. Click to change speed. Ctrl-click to reset.`}
+            title="Click to change speed. Ctrl-click to reset."
           >
             {speed}×
           </button>
