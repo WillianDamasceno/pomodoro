@@ -6,7 +6,6 @@ struct PomodoroTray {
     app: tauri::AppHandle,
     icon: ksni::Icon,
     time: String,
-    countdown: String,
 }
 
 impl PomodoroTray {
@@ -51,12 +50,6 @@ impl ksni::Tray for PomodoroTray {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         vec![
             StandardItem {
-                label: self.countdown.clone(),
-                enabled: false,
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
                 label: "Show Timer".into(),
                 activate: Box::new(|tray: &mut Self| {
                     let token = ksni::current_xdg_activation_token();
@@ -82,11 +75,10 @@ impl ksni::Tray for PomodoroTray {
     }
 }
 
-pub(super) fn set_countdown(app: &tauri::AppHandle, time: String, countdown: String) {
+pub(super) fn set_countdown(app: &tauri::AppHandle, time: String) {
     if let Some(tray) = app.try_state::<ksni::blocking::Handle<PomodoroTray>>() {
         tray.update(|tray| {
             tray.time = time;
-            tray.countdown = countdown;
         });
     }
 }
@@ -125,7 +117,6 @@ pub(super) fn install_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::E
         app: app.handle().clone(),
         icon,
         time: String::new(),
-        countdown: "Pomodoro".into(),
     };
     app.manage(tray.spawn()?);
     Ok(())
