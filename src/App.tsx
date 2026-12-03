@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import "./App.css";
@@ -21,19 +21,9 @@ type Timer = {
   deadline: number | null;
   speed: Speed;
   rounds: number;
+  completions: number;
   announcement: string;
 };
-
-function readyTimer(mode: Mode, speed: Speed = 1, rounds = 0): Timer {
-  return {
-    mode,
-    remainingMs: modes[mode].minutes * 60_000,
-    deadline: null,
-    speed,
-    rounds,
-    announcement: "",
-  };
-}
 
 function nextMode(mode: Mode, rounds: number): Mode {
   if (mode !== "focus") return "focus";
@@ -42,9 +32,14 @@ function nextMode(mode: Mode, rounds: number): Mode {
 
 function advanceTimer(timer: Timer): Timer {
   const mode = nextMode(timer.mode, timer.rounds);
-  if (timer.mode === "shortBreak") return readyTimer(mode, timer.speed, timer.rounds + 1);
-  if (timer.mode === "longBreak") return readyTimer(mode, timer.speed);
-  return readyTimer(mode, timer.speed, timer.rounds);
+  const rounds = timer.mode === "shortBreak" ? timer.rounds + 1 : timer.rounds;
+  return {
+    ...timer,
+    mode,
+    remainingMs: modes[mode].minutes * 60_000,
+    deadline: null,
+    rounds: timer.mode === "longBreak" ? 0 : rounds,
+  };
 }
 
 function updateTimer(timer: Timer, now: number): Timer {
@@ -56,6 +51,7 @@ function updateTimer(timer: Timer, now: number): Timer {
   const next = advanceTimer(timer);
   return {
     ...next,
+    completions: timer.completions + 1,
     announcement: `${modes[timer.mode].label} complete. ${modes[next.mode].label} is ready.`,
   };
 }
@@ -71,10 +67,36 @@ function changeSpeed(timer: Timer, speed: Speed, now: number): Timer {
   };
 }
 
+function playChime(context: AudioContext) {
+  const start = context.currentTime;
+  [660, 880].forEach((frequency, index) => {
+    const onset = start + index * 0.14;
+    const end = onset + 0.22;
+    const tone = context.createOscillator();
+    const volume = context.createGain();
+    tone.frequency.value = frequency;
+    volume.gain.setValueAtTime(0, onset);
+    volume.gain.linearRampToValueAtTime(0.14, onset + 0.015);
+    volume.gain.exponentialRampToValueAtTime(0.001, end);
+    tone.connect(volume).connect(context.destination);
+    tone.start(onset);
+    tone.stop(end);
+  });
+}
+
 function App() {
-  const [timer, setTimer] = useState(() => readyTimer("focus"));
+  const [timer, setTimer] = useState<Timer>({
+    mode: "focus",
+    remainingMs: modes.focus.minutes * 60_000,
+    deadline: null,
+    speed: 1,
+    rounds: 0,
+    completions: 0,
+    announcement: "",
+  });
   const [devMode, setDevMode] = useState(false);
-  const { deadline, mode, remainingMs, rounds, speed } = timer;
+  const audioContext = useRef<AudioContext | null>(null);
+  const { deadline, mode, remainingMs, rounds, speed, completions } = timer;
   const isRunning = deadline !== null;
   const totalMs = modes[mode].minutes * 60_000;
   const seconds = Math.ceil(remainingMs / 1000);
@@ -151,7 +173,29 @@ function App() {
     };
   }, [deadline]);
 
+  useEffect(() => {
+    const context = audioContext.current;
+    if (completions > 0 && context?.state === "running") playChime(context);
+  }, [completions]);
+
+  useEffect(() => () => {
+    const context = audioContext.current;
+    audioContext.current = null;
+    if (context && context.state !== "closed") void context.close();
+  }, []);
+
+  function prepareAudio() {
+    // Browsers require a user gesture before audio can play later at expiry.
+    if (typeof AudioContext === "undefined") return;
+    const context = audioContext.current ?? new AudioContext();
+    audioContext.current = context;
+    if (context.state !== "running") {
+      void context.resume().catch((error) => console.error("Could not enable timer audio", error));
+    }
+  }
+
   function toggleTimer() {
+    if (!isRunning) prepareAudio();
     const now = Date.now();
     setTimer((current) => {
       if (current.deadline === null) {
@@ -175,6 +219,7 @@ function App() {
   }
 
   function skipTimer() {
+    prepareAudio();
     const now = Date.now();
     setTimer((current) => {
       const updated = updateTimer(current, now);
