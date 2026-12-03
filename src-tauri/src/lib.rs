@@ -1,6 +1,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
 
+#[cfg(target_os = "linux")]
+mod linux_tray;
+
 #[derive(Default)]
 struct DevMode(AtomicBool);
 
@@ -15,7 +18,7 @@ fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(desktop)]
 fn open_preferences(app: &tauri::AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("preferences") {
         window.unminimize()?;
@@ -34,6 +37,65 @@ fn open_preferences(app: &tauri::AppHandle) -> tauri::Result<()> {
     .title("Preferences")
     .inner_size(420.0, 300.0)
     .build()?;
+    Ok(())
+}
+
+#[cfg(all(desktop, not(target_os = "linux")))]
+fn show_timer(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or(tauri::Error::WindowNotFound)?;
+    window.show()?;
+    window.unminimize()?;
+    window.set_focus()
+}
+
+#[cfg(all(desktop, not(target_os = "linux")))]
+fn install_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::{
+        menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+        tray::TrayIconBuilder,
+    };
+
+    let timer = MenuItem::with_id(app, "tray.show-timer", "Show Timer", true, None::<&str>)?;
+    let preferences =
+        MenuItem::with_id(app, "tray.preferences", "Preferences", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "tray.quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&timer, &preferences, &separator, &quit])?;
+    let icon = app.default_window_icon().ok_or_else(|| {
+        tauri::Error::InvalidIcon(std::io::Error::other("missing Pomodoro window icon"))
+    })?;
+
+    TrayIconBuilder::with_id("pomodoro")
+        .icon(icon.clone())
+        .tooltip("Pomodoro")
+        .menu(&menu)
+        .on_menu_event(|app, event: MenuEvent| {
+            match event.id().as_ref() {
+                "tray.show-timer" => {
+                    if let Err(error) = show_timer(app) {
+                        eprintln!("Failed to show the timer: {error}");
+                    }
+                }
+                "tray.preferences" => {
+                    let app = app.clone();
+                    let open = move || {
+                        if let Err(error) = open_preferences(&app) {
+                            eprintln!("Failed to open Preferences: {error}");
+                        }
+                    };
+                    // WebView2 window creation cannot block the native menu callback.
+                    #[cfg(target_os = "windows")]
+                    tauri::async_runtime::spawn_blocking(open);
+                    #[cfg(not(target_os = "windows"))]
+                    open();
+                }
+                "tray.quit" => app.exit(0),
+                _ => {}
+            }
+        })
+        .build(app)?;
     Ok(())
 }
 
@@ -100,6 +162,12 @@ pub fn run() {
                 .ok_or(tauri::Error::WindowNotFound)?;
             #[cfg(target_os = "linux")]
             install_titlebar(&window)?;
+            #[cfg(target_os = "linux")]
+            use linux_tray::install_tray;
+            #[cfg(desktop)]
+            if let Err(error) = install_tray(app) {
+                eprintln!("Failed to create the system tray icon: {error}");
+            }
             window.show()?;
             Ok(())
         })
