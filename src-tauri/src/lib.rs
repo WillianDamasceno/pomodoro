@@ -12,6 +12,29 @@ fn get_dev_mode(dev_mode: tauri::State<'_, DevMode>) -> bool {
     dev_mode.0.load(Ordering::Relaxed)
 }
 
+#[tauri::command]
+fn set_tray_countdown(app: tauri::AppHandle, phase: String, time: String) -> Result<(), String> {
+    #[cfg(desktop)]
+    let countdown = format!("{phase} · {time}");
+    #[cfg(target_os = "linux")]
+    linux_tray::set_countdown(&app, time, countdown);
+    #[cfg(all(desktop, not(target_os = "linux")))]
+    if let Some(item) = app.try_state::<tauri::menu::MenuItem<tauri::Wry>>() {
+        item.set_text(&countdown)
+            .map_err(|error| error.to_string())?;
+        if let Some(tray) = app.tray_by_id("pomodoro") {
+            tray.set_tooltip(Some(&countdown))
+                .map_err(|error| error.to_string())?;
+            #[cfg(target_os = "macos")]
+            tray.set_title(Some(&time))
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = (app, phase, time);
+    Ok(())
+}
+
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -57,12 +80,13 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
         tray::TrayIconBuilder,
     };
 
+    let countdown = MenuItem::with_id(app, "tray.countdown", "Pomodoro", false, None::<&str>)?;
     let timer = MenuItem::with_id(app, "tray.show-timer", "Show Timer", true, None::<&str>)?;
     let preferences =
         MenuItem::with_id(app, "tray.preferences", "Preferences", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "tray.quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&timer, &preferences, &separator, &quit])?;
+    let menu = Menu::with_items(app, &[&countdown, &timer, &preferences, &separator, &quit])?;
     let icon = app.default_window_icon().ok_or_else(|| {
         tauri::Error::InvalidIcon(std::io::Error::other("missing Pomodoro window icon"))
     })?;
@@ -96,6 +120,7 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    app.manage(countdown);
     Ok(())
 }
 
@@ -155,7 +180,11 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(DevMode::default())
-        .invoke_handler(tauri::generate_handler![greet, get_dev_mode])
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            get_dev_mode,
+            set_tray_countdown
+        ])
         .setup(|app| {
             let window = app
                 .get_webview_window("main")

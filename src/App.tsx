@@ -119,6 +119,12 @@ function App() {
 
   useEffect(() => {
     if (!isTauri()) return;
+    invoke("set_tray_countdown", { phase: modes[mode].label, time: `${minutesText}:${secondsText}` })
+      .catch((error) => console.error("Could not update the tray countdown", error));
+  }, [mode, minutesText, secondsText]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
 
     let disposed = false;
     let receivedEvent = false;
