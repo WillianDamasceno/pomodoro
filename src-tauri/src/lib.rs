@@ -7,15 +7,70 @@ mod linux_tray;
 #[derive(Default)]
 struct DevMode(AtomicBool);
 
+#[derive(Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
+enum TrayTimerAction {
+    Start,
+    Pause,
+    Resume,
+    Reset,
+    Skip,
+}
+
+#[cfg(desktop)]
+impl TrayTimerAction {
+    const ALL: [Self; 5] = [
+        Self::Start,
+        Self::Pause,
+        Self::Resume,
+        Self::Reset,
+        Self::Skip,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Start => "Start",
+            Self::Pause => "Pause",
+            Self::Resume => "Resume",
+            Self::Reset => "Reset",
+            Self::Skip => "Skip",
+        }
+    }
+
+    fn is_enabled(self, primary_action: Self) -> bool {
+        match self {
+            Self::Reset => primary_action != Self::Start,
+            Self::Skip => true,
+            _ => self == primary_action,
+        }
+    }
+
+    fn is_visible(self, primary_action: Self) -> bool {
+        matches!(self, Self::Reset | Self::Skip) || self == primary_action
+    }
+
+    fn emit(self, app: &tauri::AppHandle) -> tauri::Result<()> {
+        use tauri::Emitter;
+        app.emit_to(
+            tauri::EventTarget::webview_window("main"),
+            "tray-timer-action",
+            self,
+        )
+    }
+}
+
 #[tauri::command]
 fn get_dev_mode(dev_mode: tauri::State<'_, DevMode>) -> bool {
     dev_mode.0.load(Ordering::Relaxed)
 }
 
 #[tauri::command]
-fn set_tray_countdown(app: tauri::AppHandle, time: String) -> Result<(), String> {
+fn set_tray_countdown(
+    app: tauri::AppHandle,
+    time: String,
+    primary_action: TrayTimerAction,
+) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    linux_tray::set_countdown(&app, time);
+    linux_tray::set_countdown(&app, time, primary_action);
     #[cfg(all(desktop, not(target_os = "linux")))]
     if let Some(tray) = app.tray_by_id("pomodoro") {
         tray.set_tooltip(Some(format!("Pomodoro · {time}")))
@@ -24,9 +79,41 @@ fn set_tray_countdown(app: tauri::AppHandle, time: String) -> Result<(), String>
         tray.set_title(Some(&time))
             .map_err(|error| error.to_string())?;
     }
+    #[cfg(all(desktop, not(target_os = "linux")))]
+    if let Some(items) = app.try_state::<TrayTimerItems>() {
+        items
+            .update(primary_action)
+            .map_err(|error| error.to_string())?;
+    }
     #[cfg(not(desktop))]
-    let _ = (app, time);
+    let _ = (app, time, primary_action);
     Ok(())
+}
+
+#[cfg(all(desktop, not(target_os = "linux")))]
+struct TrayTimerItems {
+    menu: tauri::menu::Menu<tauri::Wry>,
+    controls: Vec<(TrayTimerAction, tauri::menu::MenuItem<tauri::Wry>)>,
+}
+
+#[cfg(all(desktop, not(target_os = "linux")))]
+impl TrayTimerItems {
+    fn update(&self, primary_action: TrayTimerAction) -> tauri::Result<()> {
+        let mut position = 0;
+        for (action, item) in &self.controls {
+            let present = self.menu.get::<str>(item.id().as_ref()).is_some();
+            if action.is_visible(primary_action) {
+                item.set_enabled(action.is_enabled(primary_action))?;
+                if !present {
+                    self.menu.insert(item, position)?;
+                }
+                position += 1;
+            } else if present {
+                self.menu.remove(item)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
@@ -70,16 +157,42 @@ fn show_timer(app: &tauri::AppHandle) -> tauri::Result<()> {
 #[cfg(all(desktop, not(target_os = "linux")))]
 fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::{
-        menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+        menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
         tray::TrayIconBuilder,
     };
 
+    let controls = TrayTimerAction::ALL
+        .into_iter()
+        .map(|action| {
+            let item = MenuItem::with_id(
+                app,
+                format!("tray.timer.{}", action.label()),
+                action.label(),
+                false,
+                None::<&str>,
+            )?;
+            Ok((action, item))
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let controls_separator = PredefinedMenuItem::separator(app)?;
     let timer = MenuItem::with_id(app, "tray.show-timer", "Show Timer", true, None::<&str>)?;
     let preferences =
         MenuItem::with_id(app, "tray.preferences", "Preferences", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "tray.quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&timer, &preferences, &separator, &quit])?;
+    let mut items: Vec<&dyn IsMenuItem<tauri::Wry>> = controls
+        .iter()
+        .filter(|(action, _)| action.is_visible(TrayTimerAction::Start))
+        .map(|(_, item)| item as &dyn IsMenuItem<tauri::Wry>)
+        .collect();
+    items.extend([
+        &controls_separator as &dyn IsMenuItem<tauri::Wry>,
+        &timer,
+        &preferences,
+        &separator,
+        &quit,
+    ]);
+    let menu = Menu::with_items(app, &items)?;
     let icon = app.default_window_icon().ok_or_else(|| {
         tauri::Error::InvalidIcon(std::io::Error::other("missing Pomodoro window icon"))
     })?;
@@ -109,10 +222,22 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
                     open();
                 }
                 "tray.quit" => app.exit(0),
-                _ => {}
+                id => {
+                    if let Some(label) = id.strip_prefix("tray.timer.") {
+                        if let Some(action) = TrayTimerAction::ALL
+                            .into_iter()
+                            .find(|action| action.label() == label)
+                        {
+                            if let Err(error) = action.emit(app) {
+                                eprintln!("Failed to send tray timer action: {error}");
+                            }
+                        }
+                    }
+                }
             }
         })
         .build(app)?;
+    app.manage(TrayTimerItems { menu, controls });
     Ok(())
 }
 

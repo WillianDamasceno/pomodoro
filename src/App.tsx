@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import "./App.css";
@@ -12,6 +12,7 @@ const modes = {
 type Mode = keyof typeof modes;
 const speeds = [1, 2, 4, 8, 16] as const;
 type Speed = (typeof speeds)[number];
+type TimerAction = "Start" | "Pause" | "Resume" | "Reset" | "Skip";
 
 const roundsPerCycle = 3;
 
@@ -19,11 +20,17 @@ type Timer = {
   mode: Mode;
   remainingMs: number;
   deadline: number | null;
+  started: boolean;
   speed: Speed;
   rounds: number;
   completions: number;
   announcement: string;
 };
+
+function primaryTimerAction(timer: Timer) {
+  if (timer.deadline !== null) return "Pause";
+  return timer.started ? "Resume" : "Start";
+}
 
 function nextMode(mode: Mode, rounds: number): Mode {
   if (mode !== "focus") return "focus";
@@ -38,6 +45,7 @@ function advanceTimer(timer: Timer): Timer {
     mode,
     remainingMs: modes[mode].minutes * 60_000,
     deadline: null,
+    started: false,
     rounds: timer.mode === "longBreak" ? 0 : rounds,
   };
 }
@@ -89,12 +97,14 @@ function App() {
     mode: "focus",
     remainingMs: modes.focus.minutes * 60_000,
     deadline: null,
+    started: false,
     speed: 1,
     rounds: 0,
     completions: 0,
     announcement: "",
   });
   const [devMode, setDevMode] = useState(false);
+  const [trayControlsReady, setTrayControlsReady] = useState(false);
   const audioContext = useRef<AudioContext | null>(null);
   const { deadline, mode, remainingMs, rounds, speed, completions } = timer;
   const isRunning = deadline !== null;
@@ -103,7 +113,7 @@ function App() {
   const minutesText = String(Math.floor(seconds / 60)).padStart(2, "0");
   const secondsText = String(seconds % 60).padStart(2, "0");
   const progress = 1 - remainingMs / totalMs;
-  const action = isRunning ? "Pause" : remainingMs < totalMs ? "Resume" : "Start";
+  const action = primaryTimerAction(timer);
   const upcoming = modes[nextMode(mode, rounds)].label;
   const roundsRemaining = roundsPerCycle - rounds;
   const inLongSession = roundsRemaining === 0;
@@ -118,10 +128,28 @@ function App() {
     : `${roundsRemaining} ${roundsRemaining === 1 ? "session" : "sessions"} until long break. Current session ${linePercent}% complete.`;
 
   useEffect(() => {
-    if (!isTauri()) return;
-    invoke("set_tray_countdown", { time: `${minutesText}:${secondsText}` })
+    if (!trayControlsReady) return;
+    invoke("set_tray_countdown", { time: `${minutesText}:${secondsText}`, primaryAction: action })
       .catch((error) => console.error("Could not update the tray countdown", error));
-  }, [minutesText, secondsText]);
+  }, [action, minutesText, secondsText, trayControlsReady]);
+
+  const onTrayTimerAction = useEffectEvent((action: TimerAction) => handleTimerAction(action));
+
+  useEffect(() => {
+    if (!isTauri()) return;
+
+    let disposed = false;
+    const listener = listen<TimerAction>("tray-timer-action", ({ payload }) => {
+      if (!disposed) onTrayTimerAction(payload);
+    });
+    listener.then(() => {
+      if (!disposed) setTrayControlsReady(true);
+    }, (error) => console.error("Could not connect the tray timer controls", error));
+    return () => {
+      disposed = true;
+      void listener.then((unlisten) => unlisten(), () => {});
+    };
+  }, []);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -200,42 +228,28 @@ function App() {
     }
   }
 
-  function toggleTimer() {
-    if (!isRunning) prepareAudio();
+  function handleTimerAction(request: TimerAction) {
+    if (request === "Start" || request === "Resume" || request === "Skip") prepareAudio();
     const now = Date.now();
     setTimer((current) => {
-      if (current.deadline === null) {
-        return { ...current, deadline: now + current.remainingMs / current.speed, announcement: "" };
+      const updated = updateTimer(current, now);
+      if (request === "Reset") {
+        return { ...updated, remainingMs: modes[updated.mode].minutes * 60_000, deadline: null, started: false };
       }
+      if (request === "Skip") {
+        // If the timer just expired, start the step it already advanced to.
+        const next = updated.mode === mode ? advanceTimer(updated) : updated;
+        return {
+          ...next,
+          deadline: now + next.remainingMs / next.speed,
+          started: true,
+          announcement: `${modes[next.mode].label} started.`,
+        };
+      }
+      if (request !== primaryTimerAction(updated)) return updated;
+      if (request === "Pause") return { ...updated, deadline: null };
 
-      return { ...updateTimer(current, now), deadline: null };
-    });
-  }
-
-  function resetTimer() {
-    const now = Date.now();
-    setTimer((current) => {
-      const updated = updateTimer(current, now);
-      return {
-        ...updated,
-        remainingMs: modes[updated.mode].minutes * 60_000,
-        deadline: null,
-      };
-    });
-  }
-
-  function skipTimer() {
-    prepareAudio();
-    const now = Date.now();
-    setTimer((current) => {
-      const updated = updateTimer(current, now);
-      // If the timer just expired, start the step it already advanced to.
-      const next = updated.mode === mode ? advanceTimer(updated) : updated;
-      return {
-        ...next,
-        deadline: now + next.remainingMs / next.speed,
-        announcement: `${modes[next.mode].label} started.`,
-      };
+      return { ...updated, deadline: now + updated.remainingMs / updated.speed, started: true, announcement: "" };
     });
   }
 
@@ -262,19 +276,19 @@ function App() {
         </div>
 
         <div className="actions">
-          <button className="primary-button" type="button" onClick={toggleTimer}>
+          <button className="primary-button" type="button" onClick={() => handleTimerAction(action)}>
             <span className={isRunning ? "pause-icon" : "play-icon"} aria-hidden="true" />
             {action}
           </button>
           <button
             className="secondary-button"
             type="button"
-            onClick={resetTimer}
-            disabled={!isRunning && remainingMs === totalMs}
+            onClick={() => handleTimerAction("Reset")}
+            disabled={!timer.started}
           >
             Reset
           </button>
-          <button className="secondary-button" type="button" onClick={skipTimer}>
+          <button className="secondary-button" type="button" onClick={() => handleTimerAction("Skip")}>
             Skip
           </button>
         </div>

@@ -1,3 +1,4 @@
+use super::TrayTimerAction;
 use gtk::prelude::*;
 use ksni::{blocking::TrayMethods, menu::StandardItem};
 use tauri::Manager;
@@ -6,6 +7,7 @@ struct PomodoroTray {
     app: tauri::AppHandle,
     icon: ksni::Icon,
     time: String,
+    primary_action: TrayTimerAction,
 }
 
 impl PomodoroTray {
@@ -48,7 +50,23 @@ impl ksni::Tray for PomodoroTray {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        vec![
+        let mut items: Vec<_> = TrayTimerAction::ALL
+            .into_iter()
+            .map(|action| {
+                StandardItem {
+                    label: action.label().into(),
+                    enabled: !self.time.is_empty() && action.is_enabled(self.primary_action),
+                    visible: action.is_visible(self.primary_action),
+                    activate: Box::new(move |tray: &mut Self| {
+                        tray.dispatch(move |app| action.emit(app))
+                    }),
+                    ..Default::default()
+                }
+                .into()
+            })
+            .collect();
+        items.extend([
+            ksni::MenuItem::Separator,
             StandardItem {
                 label: "Show Timer".into(),
                 activate: Box::new(|tray: &mut Self| {
@@ -71,14 +89,16 @@ impl ksni::Tray for PomodoroTray {
                 ..Default::default()
             }
             .into(),
-        ]
+        ]);
+        items
     }
 }
 
-pub(super) fn set_countdown(app: &tauri::AppHandle, time: String) {
+pub(super) fn set_countdown(app: &tauri::AppHandle, time: String, primary_action: TrayTimerAction) {
     if let Some(tray) = app.try_state::<ksni::blocking::Handle<PomodoroTray>>() {
         tray.update(|tray| {
             tray.time = time;
+            tray.primary_action = primary_action;
         });
     }
 }
@@ -117,6 +137,7 @@ pub(super) fn install_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::E
         app: app.handle().clone(),
         icon,
         time: String::new(),
+        primary_action: TrayTimerAction::Start,
     };
     app.manage(tray.spawn()?);
     Ok(())
