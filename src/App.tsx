@@ -13,7 +13,6 @@ type Mode = keyof typeof modes;
 const speeds = [1, 2, 4, 8, 16] as const;
 type Speed = (typeof speeds)[number];
 
-const modeOrder: Mode[] = ["focus", "shortBreak", "longBreak"];
 const roundsPerCycle = 3;
 
 type Timer = {
@@ -22,18 +21,16 @@ type Timer = {
   deadline: number | null;
   speed: Speed;
   rounds: number;
-  pairedShortBreak: boolean;
   announcement: string;
 };
 
-function readyTimer(mode: Mode, speed: Speed = 1, rounds = 0, pairedShortBreak = false): Timer {
+function readyTimer(mode: Mode, speed: Speed = 1, rounds = 0): Timer {
   return {
     mode,
     remainingMs: modes[mode].minutes * 60_000,
     deadline: null,
     speed,
     rounds,
-    pairedShortBreak,
     announcement: "",
   };
 }
@@ -45,11 +42,9 @@ function nextMode(mode: Mode, rounds: number): Mode {
 
 function advanceTimer(timer: Timer): Timer {
   const mode = nextMode(timer.mode, timer.rounds);
-  if (timer.pairedShortBreak) return readyTimer(mode, timer.speed, timer.rounds + 1);
-  if (timer.mode === "longBreak" && timer.rounds === roundsPerCycle) {
-    return readyTimer(mode, timer.speed);
-  }
-  return readyTimer(mode, timer.speed, timer.rounds, mode === "shortBreak");
+  if (timer.mode === "shortBreak") return readyTimer(mode, timer.speed, timer.rounds + 1);
+  if (timer.mode === "longBreak") return readyTimer(mode, timer.speed);
+  return readyTimer(mode, timer.speed, timer.rounds);
 }
 
 function updateTimer(timer: Timer, now: number): Timer {
@@ -89,20 +84,15 @@ function App() {
   const action = isRunning ? "Pause" : remainingMs < totalMs ? "Resume" : "Start";
   const upcoming = modes[nextMode(mode, rounds)].label;
   const roundsRemaining = roundsPerCycle - rounds;
-  const inLongSession = roundsRemaining === 0 && mode !== "shortBreak";
-  const standaloneLongBreak = mode === "longBreak" && roundsRemaining > 0;
+  const inLongSession = roundsRemaining === 0;
   const longSessionMinutes = modes.focus.minutes + modes.longBreak.minutes;
   const elapsedMinutes = progress * modes[mode].minutes
     + (mode === "longBreak" ? modes.focus.minutes : 0);
-  const cycleLongSessionProgress = inLongSession ? elapsedMinutes / longSessionMinutes : 0;
-  const lineProgress = Math.max(0, standaloneLongBreak ? progress : cycleLongSessionProgress);
+  const lineProgress = inLongSession ? Math.max(0, elapsedMinutes / longSessionMinutes) : 0;
   const linePercent = Math.floor(lineProgress * 100);
   const roundsLabel = roundsRemaining === 0
     ? `${roundsPerCycle} sessions complete. Long-break session ${linePercent}% complete.`
     : `${roundsRemaining} ${roundsRemaining === 1 ? "session" : "sessions"} until long break`;
-  const progressLabel = standaloneLongBreak
-    ? `${roundsLabel}. Standalone long break ${linePercent}% complete.`
-    : roundsLabel;
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -197,18 +187,6 @@ function App() {
     });
   }
 
-  function selectMode(next: Mode) {
-    const now = Date.now();
-    setTimer((current) => {
-      const updated = updateTimer(current, now);
-      if (updated.mode === next) return updated;
-
-      const finishedCycle = updated.mode === "longBreak" && updated.rounds === roundsPerCycle;
-      const rounds = finishedCycle ? 0 : updated.rounds;
-      return readyTimer(next, updated.speed, rounds);
-    });
-  }
-
   function cycleSpeed() {
     const now = Date.now();
     setTimer((current) => {
@@ -221,20 +199,6 @@ function App() {
   return (
     <div className="app" data-mode={mode}>
       <main className="timer-panel" aria-label="Pomodoro timer">
-        <div className="modes" role="group" aria-label="Timer mode">
-          {modeOrder.map((option) => (
-            <button
-              className="mode-button"
-              key={option}
-              type="button"
-              aria-pressed={mode === option}
-              onClick={() => selectMode(option)}
-            >
-              {modes[option].label}
-            </button>
-          ))}
-        </div>
-
         <div className="dial" style={{ "--progress": `${progress}turn` } as CSSProperties}>
           <div className="dial-face">
             <div className="dial-mode">{modes[mode].label}</div>
@@ -270,7 +234,7 @@ function App() {
           aria-valuemin={0}
           aria-valuemax={roundsPerCycle + 1}
           aria-valuenow={rounds + (inLongSession ? linePercent / 100 : 0)}
-          aria-valuetext={progressLabel}
+          aria-valuetext={roundsLabel}
         >
           <div className="short-session-marks">
             {Array.from({ length: roundsPerCycle }, (_, index) => (

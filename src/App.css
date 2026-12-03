@@ -66,32 +66,6 @@ button:focus-visible {
   padding: 1.15rem 0.75rem 1.4rem;
 }
 
-.modes {
-  display: flex;
-  gap: 0.2rem;
-  padding: 0.25rem;
-  border: 1px solid var(--line);
-  border-radius: 2rem;
-  background: #fffaf4;
-}
-
-.mode-button {
-  padding: 0.49rem clamp(0.58rem, 2.5vw, 1.05rem);
-  border: 0;
-  border-radius: 1.5rem;
-  background: transparent;
-  color: var(--muted);
-  font-size: 0.83rem;
-  font-weight: 650;
-  white-space: nowrap;
-}
-
-.mode-button:hover,
-.mode-button[aria-pressed="true"] {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
 .dial {
   position: relative;
   display: grid;
