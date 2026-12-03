@@ -16,6 +16,28 @@ fn greet(name: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
+fn open_preferences(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("preferences") {
+        window.unminimize()?;
+        return window.set_focus();
+    }
+
+    let main_window = app
+        .get_webview_window("main")
+        .ok_or(tauri::Error::WindowNotFound)?;
+    tauri::WebviewWindowBuilder::new(
+        app,
+        "preferences",
+        tauri::WebviewUrl::App("index.html?view=preferences".into()),
+    )
+    .parent(&main_window)?
+    .title("Preferences")
+    .inner_size(420.0, 300.0)
+    .build()?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn install_titlebar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     use gtk::{atk::prelude::AtkObjectExt, prelude::*};
     use tauri::Emitter;
@@ -26,6 +48,16 @@ fn install_titlebar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     titlebar.set_show_close_button(true);
 
     let menu = gtk::Menu::new();
+    let preferences = gtk::MenuItem::with_label("Preferences");
+    let app = window.app_handle().clone();
+    preferences.connect_activate(move |_| {
+        if let Err(error) = open_preferences(&app) {
+            eprintln!("Failed to open Preferences: {error}");
+        }
+    });
+    menu.append(&preferences);
+    menu.append(&gtk::SeparatorMenuItem::new());
+
     let dev_mode = gtk::CheckMenuItem::with_label("Dev Mode");
     let app = window.app_handle().clone();
     let target = tauri::EventTarget::webview_window(window.label());
