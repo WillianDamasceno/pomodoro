@@ -1,6 +1,5 @@
 :root {
   color: #251c19;
-  background: #fbf7ef;
   font-family: "Avenir Next", Avenir, system-ui, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -13,6 +12,11 @@
 
 body {
   margin: 0;
+}
+
+#root {
+  background: #fbf7ef;
+  clip-path: var(--timer-window-clip, none);
 }
 
 button {

@@ -296,6 +296,171 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+fn shape_uncomposited_window(window: &gtk::ApplicationWindow) {
+    use gtk::{cairo, prelude::*};
+
+    let Some(surface) = window.window() else {
+        return;
+    };
+    if surface.state().intersects(FLUSH_WINDOW_STATES) {
+        surface.shape_combine_region(None, 0, 0);
+        return;
+    }
+
+    let width = window.allocated_width();
+    let height = window.allocated_height();
+    let radius = TIMER_CORNER_RADIUS.min(width / 2).min(height / 2);
+    let shape = cairo::Region::create_rectangle(&cairo::RectangleInt::new(
+        0,
+        radius,
+        width,
+        height - 2 * radius,
+    ));
+    for y in 0..radius {
+        let distance = f64::from(radius - y) - 0.5;
+        let inset = (f64::from(radius) - (f64::from(radius * radius) - distance * distance).sqrt())
+            .round() as i32;
+        for row in [y, height - 1 - y] {
+            let _ =
+                shape.union_rectangle(&cairo::RectangleInt::new(inset, row, width - 2 * inset, 1));
+        }
+    }
+    surface.shape_combine_region(Some(&shape), 0, 0);
+}
+
+#[cfg(target_os = "linux")]
+const TIMER_CORNER_RADIUS: i32 = 16;
+
+#[cfg(target_os = "linux")]
+const FLUSH_WINDOW_STATES: gtk::gdk::WindowState = gtk::gdk::WindowState::MAXIMIZED
+    .union(gtk::gdk::WindowState::FULLSCREEN)
+    .union(gtk::gdk::WindowState::TILED);
+
+#[cfg(target_os = "linux")]
+fn sync_timer_webview_corners(webview: &tauri::WebviewWindow, window: &gtk::ApplicationWindow) {
+    use gtk::prelude::*;
+
+    let windowed = window
+        .window()
+        .is_none_or(|surface| !surface.state().intersects(FLUSH_WINDOW_STATES));
+    let radius = if windowed { TIMER_CORNER_RADIUS } else { 0 };
+    if let Err(error) = webview.eval(format!(
+        "document.documentElement.style.setProperty('--timer-window-clip', 'inset(0 round {radius}px)')"
+    )) {
+        eprintln!("Could not update timer window clipping: {error}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn round_timer_corners(
+    webview: &tauri::WebviewWindow,
+    window: &gtk::ApplicationWindow,
+) -> tauri::Result<()> {
+    use gtk::{cairo, prelude::*};
+    use std::f64::consts::FRAC_PI_2;
+
+    let Some(screen) = WidgetExt::screen(window) else {
+        return Ok(());
+    };
+    if !screen.is_composited() {
+        // Without a compositor, the X11 window needs a shape instead of alpha blending.
+        window.connect_map(shape_uncomposited_window);
+        window.connect_size_allocate(|window, _| shape_uncomposited_window(window));
+        window.connect_window_state_event(|window, _| {
+            shape_uncomposited_window(window);
+            gtk::glib::Propagation::Proceed
+        });
+        return Ok(());
+    }
+
+    // Match the page background so the webview's rounded corners join the sliding title bar.
+    let styles = gtk::CssProvider::new();
+    styles
+        .load_from_data(
+            format!(
+                "window.pomodoro {{ background: transparent; transition: none; }}
+                 window.pomodoro > decoration, window.pomodoro headerbar {{ transition: none; }}
+                 window.pomodoro.csd:not(.maximized):not(.fullscreen):not(.tiled) > decoration {{
+                     background-color: #fbf7ef;
+                     background-image: none;
+                     border-radius: {TIMER_CORNER_RADIUS}px;
+                 }}
+                 window.pomodoro.csd:not(.maximized):not(.fullscreen):not(.tiled) headerbar {{
+                     border-radius: {TIMER_CORNER_RADIUS}px {TIMER_CORNER_RADIUS}px 0 0;
+                 }}"
+            )
+            .as_bytes(),
+        )
+        .map_err(|error| tauri::Error::Setup(Box::<dyn std::error::Error>::from(error).into()))?;
+    window.style_context().add_class("pomodoro");
+    gtk::StyleContext::add_provider_for_screen(
+        &screen,
+        &styles,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+
+    // Clip the page itself so WebKit cannot refill the corners on a later repaint.
+    webview
+        .as_ref()
+        .set_background_color(Some(tauri::window::Color(0, 0, 0, 0)))?;
+    let state_webview = webview.clone();
+    window.connect_window_state_event(move |window, event| {
+        if event.changed_mask().intersects(FLUSH_WINDOW_STATES) {
+            sync_timer_webview_corners(&state_webview, window);
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    sync_timer_webview_corners(webview, window);
+
+    // GTK rounds the decoration, but its child widgets can paint over the corners.
+    window.connect_local("draw", true, |args| {
+        let window = args[0].get::<gtk::ApplicationWindow>().unwrap();
+        let cr = args[1].get::<cairo::Context>().unwrap();
+        if let (Some(surface), Some(body), Some(titlebar)) =
+            (window.window(), window.child(), window.titlebar())
+        {
+            if !surface.state().intersects(FLUSH_WINDOW_STATES)
+                && gtk::cairo_should_draw_window(&cr, &surface)
+            {
+                let body = body.allocation();
+                let left = f64::from(body.x());
+                let top = f64::from(body.y().min(titlebar.allocation().y()));
+                let right = left + f64::from(body.width());
+                let bottom = f64::from(body.y() + body.height());
+                let radius = f64::from(TIMER_CORNER_RADIUS)
+                    .min((right - left) / 2.0)
+                    .min((bottom - top) / 2.0);
+
+                cr.set_operator(cairo::Operator::Clear);
+                cr.set_fill_rule(cairo::FillRule::EvenOdd);
+                cr.rectangle(left, top, right - left, bottom - top);
+                cr.new_sub_path();
+                cr.arc(right - radius, top + radius, radius, -FRAC_PI_2, 0.0);
+                cr.arc(right - radius, bottom - radius, radius, 0.0, FRAC_PI_2);
+                cr.arc(
+                    left + radius,
+                    bottom - radius,
+                    radius,
+                    FRAC_PI_2,
+                    2.0 * FRAC_PI_2,
+                );
+                cr.arc(
+                    left + radius,
+                    top + radius,
+                    radius,
+                    2.0 * FRAC_PI_2,
+                    3.0 * FRAC_PI_2,
+                );
+                cr.close_path();
+                let _ = cr.fill();
+            }
+        }
+        Some(false.to_value())
+    });
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn install_titlebar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     use gtk::{atk::prelude::AtkObjectExt, prelude::*};
     use tauri::Emitter;
@@ -351,7 +516,7 @@ fn install_titlebar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
         .bind_property("is-active", &revealer, "reveal-child")
         .sync_create()
         .build();
-    Ok(())
+    round_timer_corners(window, &native_window)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -359,6 +524,22 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder.on_window_event(close_timer_to_tray);
+    #[cfg(target_os = "linux")]
+    let builder = builder.on_page_load(|webview, payload| {
+        use gtk::prelude::*;
+
+        if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Finished {
+            let app = webview.app_handle().clone();
+            let _ = webview.run_on_main_thread(move || {
+                if let Some(webview) = app.get_webview_window("main")
+                    && let Ok(window) = webview.gtk_window()
+                    && window.style_context().has_class("pomodoro")
+                {
+                    sync_timer_webview_corners(&webview, &window);
+                }
+            });
+        }
+    });
     builder
         .plugin(tauri_plugin_opener::init())
         .manage(DevMode::default())
