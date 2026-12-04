@@ -512,10 +512,33 @@ fn install_titlebar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     revealer.add(&titlebar);
     native_window.set_titlebar(Some(&revealer));
     revealer.show_all();
-    native_window
-        .bind_property("is-active", &revealer, "reveal-child")
-        .sync_create()
-        .build();
+
+    let update_titlebar = {
+        let window = native_window.downgrade();
+        let revealer = revealer.downgrade();
+        let menu = menu.downgrade();
+        move || {
+            if let (Some(window), Some(revealer), Some(menu)) =
+                (window.upgrade(), revealer.upgrade(), menu.upgrade())
+            {
+                revealer.set_reveal_child(window.is_active() || menu.is_mapped());
+            }
+        }
+    };
+    native_window.connect_is_active_notify({
+        let update_titlebar = update_titlebar.clone();
+        move |_| update_titlebar()
+    });
+    menu.connect_map({
+        let update_titlebar = update_titlebar.clone();
+        move |_| update_titlebar()
+    });
+    menu.connect_unmap({
+        let update_titlebar = update_titlebar.clone();
+        move |_| update_titlebar()
+    });
+    update_titlebar();
+
     round_timer_corners(window, &native_window)
 }
 
