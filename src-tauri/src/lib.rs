@@ -65,50 +65,28 @@ fn get_dev_mode(dev_mode: tauri::State<'_, DevMode>) -> bool {
 }
 
 #[tauri::command]
-async fn confirm_timer_completion(
-    window: tauri::WebviewWindow,
-    message: String,
-) -> Result<bool, String> {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-
+fn show_timer_on_completion(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(desktop)]
-    let show_on_completion = timer_preferences::load_preferences(window.app_handle().clone())
+    if timer_preferences::load_preferences(app.clone())
         .ok()
         .flatten()
-        .is_none_or(|preferences| preferences.show_timer_on_completion);
-
-    let (response, mut result) = tauri::async_runtime::channel(1);
-    let dialog_window = window.clone();
-    window
-        .run_on_main_thread(move || {
-            #[cfg(desktop)]
-            if show_on_completion {
-                let app = dialog_window.app_handle();
-                #[cfg(target_os = "linux")]
-                let restored = linux_tray::show_timer(app, None);
-                #[cfg(not(target_os = "linux"))]
-                let restored = show_timer(app);
-                if let Err(error) = restored {
-                    eprintln!("Failed to show the timer window on completion: {error}");
-                }
+        .is_none_or(|preferences| preferences.show_timer_on_completion)
+    {
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            #[cfg(target_os = "linux")]
+            let restored = linux_tray::show_timer(&handle, None);
+            #[cfg(not(target_os = "linux"))]
+            let restored = show_timer(&handle);
+            if let Err(error) = restored {
+                eprintln!("Failed to show the timer window on completion: {error}");
             }
-
-            let dialog = dialog_window
-                .dialog()
-                .message(message)
-                .title("Timer complete")
-                .buttons(MessageDialogButtons::Ok);
-            #[cfg(desktop)]
-            let dialog = dialog.parent(&dialog_window);
-            dialog.show(move |confirmed| {
-                let _ = response.try_send(confirmed);
-            });
         })
         .map_err(|error| error.to_string())?;
-    result
-        .recv()
-        .await
-        .ok_or_else(|| "No response from the timer completion dialog".into())
+    }
+    #[cfg(not(desktop))]
+    let _ = app;
+    Ok(())
 }
 
 #[tauri::command]
@@ -374,13 +352,12 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder.on_window_event(close_timer_to_tray);
     builder
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(DevMode::default())
         .invoke_handler(tauri::generate_handler![
             greet,
             get_dev_mode,
-            confirm_timer_completion,
+            show_timer_on_completion,
             set_tray_countdown,
             timer_preferences::load_preferences,
             timer_preferences::save_preferences

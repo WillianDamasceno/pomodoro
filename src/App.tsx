@@ -115,7 +115,7 @@ function App({ initialDurations }: { initialDurations: TimerDurations }) {
   const [devMode, setDevMode] = useState(false);
   const [trayControlsReady, setTrayControlsReady] = useState(false);
   const audioContext = useRef<AudioContext | null>(null);
-  const shownCompletion = useRef(0);
+  const completionDialog = useRef<HTMLDialogElement>(null);
   const { deadline, mode, remainingMs, rounds, speed, completions, completionMessage } = timer;
   const awaitingConfirmation = completionMessage !== null;
   const isRunning = deadline !== null;
@@ -232,42 +232,33 @@ function App({ initialDurations }: { initialDurations: TimerDurations }) {
   }, [deadline]);
 
   useEffect(() => {
+    if (completions === 0) return;
+
     const context = audioContext.current;
-    if (completions > 0 && context?.state === "running") playChime(context);
+    if (context?.state === "running") playChime(context);
+    if (isTauri()) {
+      invoke("show_timer_on_completion")
+        .catch((error) => console.error("Could not show the timer window", error));
+    }
   }, [completions]);
 
   useEffect(() => {
-    if (completionMessage === null || shownCompletion.current === completions) return;
-    shownCompletion.current = completions;
-    const message = completionMessage;
+    if (awaitingConfirmation) completionDialog.current?.showModal();
+  }, [awaitingConfirmation]);
 
-    async function confirmCompletion() {
-      let confirmed = false;
-      try {
-        confirmed = isTauri()
-          ? await invoke<boolean>("confirm_timer_completion", { message })
-          : window.confirm(message);
-      } catch (error) {
-        console.error("Could not show the timer completion dialog", error);
-      }
-
-      const now = Date.now();
-      setTimer((current) => {
-        if (current.completions !== completions || current.completionMessage === null) return current;
-        if (!confirmed) return { ...current, completionMessage: null };
-
-        return {
-          ...current,
-          completionMessage: null,
-          deadline: now + current.remainingMs / current.speed,
-          started: true,
-          announcement: `${modes[current.mode].label} started.`,
-        };
-      });
-    }
-
-    void confirmCompletion();
-  }, [completionMessage, completions]);
+  function confirmCompletion() {
+    const now = Date.now();
+    setTimer((current) => {
+      if (current.completionMessage === null) return current;
+      return {
+        ...current,
+        completionMessage: null,
+        deadline: now + current.remainingMs / current.speed,
+        started: true,
+        announcement: `${modes[current.mode].label} started.`,
+      };
+    });
+  }
 
   useEffect(() => () => {
     const context = audioContext.current;
@@ -375,6 +366,19 @@ function App({ initialDurations }: { initialDurations: TimerDurations }) {
 
         <div className="visually-hidden" role="status">{timer.announcement}</div>
       </main>
+      {awaitingConfirmation && (
+        <dialog
+          ref={completionDialog}
+          className="completion-dialog"
+          aria-labelledby="completion-title"
+          aria-describedby="completion-message"
+          onCancel={(event) => event.preventDefault()}
+        >
+          <h2 id="completion-title">Timer complete</h2>
+          <p id="completion-message">{completionMessage}</p>
+          <button className="primary-button" type="button" onClick={confirmCompletion}>OK</button>
+        </dialog>
+      )}
       {devMode && (
         <footer className="dev-footer" aria-label="Dev Mode">
           <button
