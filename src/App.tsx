@@ -50,12 +50,7 @@ function advanceTimer(timer: Timer): Timer {
   };
 }
 
-function updateTimer(timer: Timer, now: number): Timer {
-  if (timer.deadline === null) return timer;
-
-  const remainingMs = (timer.deadline - now) * timer.speed;
-  if (remainingMs > 0) return { ...timer, remainingMs };
-
+function completeTimer(timer: Timer): Timer {
   const next = advanceTimer(timer);
   const announcement = `${modes[timer.mode].label} complete. ${modes[next.mode].label} is ready.`;
   return {
@@ -64,6 +59,13 @@ function updateTimer(timer: Timer, now: number): Timer {
     completionMessage: `${announcement} Click OK to start the next timer.`,
     announcement,
   };
+}
+
+function updateTimer(timer: Timer, now: number): Timer {
+  if (timer.deadline === null) return timer;
+
+  const remainingMs = (timer.deadline - now) * timer.speed;
+  return remainingMs > 0 ? { ...timer, remainingMs } : completeTimer(timer);
 }
 
 function changeSpeed(timer: Timer, speed: Speed, now: number): Timer {
@@ -310,6 +312,23 @@ function App({ initialDurations }: { initialDurations: TimerDurations }) {
     });
   }
 
+  function subtractMinute() {
+    const now = Date.now();
+    setTimer((current) => {
+      const updated = updateTimer(current, now);
+      if (!updated.started || updated.completionMessage !== null) return updated;
+
+      const remainingMs = updated.remainingMs - 60_000;
+      if (remainingMs <= 0) return completeTimer(updated);
+
+      return {
+        ...updated,
+        remainingMs,
+        deadline: updated.deadline === null ? null : now + remainingMs / updated.speed,
+      };
+    });
+  }
+
   return (
     <div className="app" data-mode={mode}>
       <main className="timer-panel" aria-label="Pomodoro timer">
@@ -389,6 +408,14 @@ function App({ initialDurations }: { initialDurations: TimerDurations }) {
             title="Click to change speed. Ctrl-click to reset."
           >
             {speed}×
+          </button>
+          <button
+            className="secondary-button"
+            type="button"
+            disabled={!timer.started || awaitingConfirmation}
+            onClick={subtractMinute}
+          >
+            -1 min
           </button>
         </footer>
       )}
