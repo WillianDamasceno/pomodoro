@@ -341,8 +341,16 @@ fn install_titlebar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     }
 
     titlebar.pack_end(&menu_button);
-    native_window.set_titlebar(Some(&titlebar));
-    titlebar.show_all();
+    let revealer = gtk::Revealer::new();
+    revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+    revealer.set_transition_duration(180);
+    revealer.add(&titlebar);
+    native_window.set_titlebar(Some(&revealer));
+    revealer.show_all();
+    native_window
+        .bind_property("is-active", &revealer, "reveal-child")
+        .sync_create()
+        .build();
     Ok(())
 }
 
