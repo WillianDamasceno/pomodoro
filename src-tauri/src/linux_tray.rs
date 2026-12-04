@@ -12,6 +12,11 @@ struct PomodoroTray {
 }
 
 impl PomodoroTray {
+    fn show_timer(&self) {
+        let token = ksni::current_xdg_activation_token();
+        self.dispatch(move |app| show_timer(app, token.as_deref()));
+    }
+
     fn dispatch(
         &self,
         action: impl FnOnce(&tauri::AppHandle) -> tauri::Result<()> + Send + 'static,
@@ -28,7 +33,9 @@ impl PomodoroTray {
 }
 
 impl ksni::Tray for PomodoroTray {
-    const MENU_ON_ACTIVATE: bool = true;
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.show_timer();
+    }
 
     fn id(&self) -> String {
         "pomodoro".into()
@@ -70,10 +77,7 @@ impl ksni::Tray for PomodoroTray {
             ksni::MenuItem::Separator,
             StandardItem {
                 label: "Show Timer".into(),
-                activate: Box::new(|tray: &mut Self| {
-                    let token = ksni::current_xdg_activation_token();
-                    tray.dispatch(move |app| show_timer(app, token.as_deref()));
-                }),
+                activate: Box::new(|tray: &mut Self| tray.show_timer()),
                 ..Default::default()
             }
             .into(),
