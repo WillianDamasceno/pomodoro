@@ -3,6 +3,7 @@ use tauri::Manager;
 
 #[cfg(target_os = "linux")]
 mod linux_tray;
+mod timer_preferences;
 
 #[derive(Default)]
 struct DevMode(AtomicBool);
@@ -317,7 +318,9 @@ pub fn run() {
             greet,
             get_dev_mode,
             confirm_timer_completion,
-            set_tray_countdown
+            set_tray_countdown,
+            timer_preferences::load_timer_durations,
+            timer_preferences::save_timer_durations
         ])
         .setup(|app| {
             let window = app

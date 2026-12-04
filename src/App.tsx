@@ -1,15 +1,9 @@
 import { useEffect, useEffectEvent, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { modes, watchTimerDurations, type Mode, type TimerDurations } from "./timerPreferences";
 import "./App.css";
 
-const modes = {
-  focus: { label: "Focus", minutes: 25 },
-  shortBreak: { label: "Short break", minutes: 5 },
-  longBreak: { label: "Long break", minutes: 15 },
-};
-
-type Mode = keyof typeof modes;
 const speeds = [1, 2, 4, 8, 16] as const;
 type Speed = (typeof speeds)[number];
 type TimerAction = "Start" | "Pause" | "Resume" | "Reset" | "Skip";
@@ -18,6 +12,9 @@ const roundsPerCycle = 3;
 
 type Timer = {
   mode: Mode;
+  durations: TimerDurations;
+  durationMs: number;
+  previousFocusMs: number;
   remainingMs: number;
   deadline: number | null;
   started: boolean;
@@ -38,15 +35,17 @@ function nextMode(mode: Mode, rounds: number): Mode {
   return rounds === roundsPerCycle ? "longBreak" : "shortBreak";
 }
 
+function readyTimer(timer: Timer, mode = timer.mode): Timer {
+  const durationMs = timer.durations[mode] * 60_000;
+  return { ...timer, mode, durationMs, remainingMs: durationMs, deadline: null, started: false };
+}
+
 function advanceTimer(timer: Timer): Timer {
   const mode = nextMode(timer.mode, timer.rounds);
   const rounds = timer.mode === "shortBreak" ? timer.rounds + 1 : timer.rounds;
   return {
-    ...timer,
-    mode,
-    remainingMs: modes[mode].minutes * 60_000,
-    deadline: null,
-    started: false,
+    ...readyTimer(timer, mode),
+    previousFocusMs: timer.mode === "focus" ? timer.durationMs : timer.previousFocusMs,
     rounds: timer.mode === "longBreak" ? 0 : rounds,
   };
 }
@@ -95,17 +94,23 @@ function playChime(context: AudioContext) {
   });
 }
 
-function App() {
-  const [timer, setTimer] = useState<Timer>({
-    mode: "focus",
-    remainingMs: modes.focus.minutes * 60_000,
-    deadline: null,
-    started: false,
-    speed: 1,
-    rounds: 0,
-    completions: 0,
-    completionMessage: null,
-    announcement: "",
+function App({ initialDurations }: { initialDurations: TimerDurations }) {
+  const [timer, setTimer] = useState<Timer>(() => {
+    const durationMs = initialDurations.focus * 60_000;
+    return {
+      mode: "focus",
+      durations: initialDurations,
+      durationMs,
+      previousFocusMs: 0,
+      remainingMs: durationMs,
+      deadline: null,
+      started: false,
+      speed: 1,
+      rounds: 0,
+      completions: 0,
+      completionMessage: null,
+      announcement: "",
+    };
   });
   const [devMode, setDevMode] = useState(false);
   const [trayControlsReady, setTrayControlsReady] = useState(false);
@@ -114,7 +119,7 @@ function App() {
   const { deadline, mode, remainingMs, rounds, speed, completions, completionMessage } = timer;
   const awaitingConfirmation = completionMessage !== null;
   const isRunning = deadline !== null;
-  const totalMs = modes[mode].minutes * 60_000;
+  const totalMs = timer.durationMs;
   const seconds = Math.ceil(remainingMs / 1000);
   const minutesText = String(Math.floor(seconds / 60)).padStart(2, "0");
   const secondsText = String(seconds % 60).padStart(2, "0");
@@ -124,14 +129,23 @@ function App() {
   const roundsRemaining = roundsPerCycle - rounds;
   const inLongSession = roundsRemaining === 0;
   const breakMode = inLongSession ? "longBreak" : "shortBreak";
-  const sessionMinutes = modes.focus.minutes + modes[breakMode].minutes;
-  const elapsedMinutes = progress * modes[mode].minutes
-    + (mode === "focus" ? 0 : modes.focus.minutes);
-  const lineProgress = Math.max(0, elapsedMinutes / sessionMinutes);
+  const focusMs = mode === "focus" ? totalMs : timer.previousFocusMs;
+  const breakMs = mode === "focus" ? timer.durations[breakMode] * 60_000 : totalMs;
+  const elapsedMs = totalMs - remainingMs + (mode === "focus" ? 0 : focusMs);
+  const lineProgress = Math.max(0, elapsedMs / (focusMs + breakMs));
   const linePercent = Math.floor(lineProgress * 100);
   const roundsLabel = roundsRemaining === 0
     ? `${roundsPerCycle} sessions complete. Long-break session ${linePercent}% complete.`
     : `${roundsRemaining} ${roundsRemaining === 1 ? "session" : "sessions"} until long break. Current session ${linePercent}% complete.`;
+
+  useEffect(() => {
+    return watchTimerDurations((durations) => {
+      setTimer((current) => {
+        const updated = { ...current, durations };
+        return current.started ? updated : readyTimer(updated);
+      });
+    });
+  }, []);
 
   useEffect(() => {
     if (!trayControlsReady) return;
@@ -278,7 +292,7 @@ function App() {
       const updated = updateTimer(current, now);
       if (updated.completionMessage !== null) return updated;
       if (request === "Reset") {
-        return { ...updated, remainingMs: modes[updated.mode].minutes * 60_000, deadline: null, started: false };
+        return readyTimer(updated);
       }
       if (request === "Skip") {
         const next = advanceTimer(updated);
