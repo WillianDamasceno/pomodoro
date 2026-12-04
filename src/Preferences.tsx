@@ -21,6 +21,7 @@ function Preferences({ preferences }: { preferences: AppPreferences }) {
       shortBreak: Number(fields.get("shortBreak")),
       longBreak: Number(fields.get("longBreak")),
       keepRunningInBackground: fields.has("keepRunningInBackground"),
+      showTimerOnCompletion: fields.has("showTimerOnCompletion"),
     };
     if (!timerModes.every((mode) => isTimerDuration(next[mode]))) {
       setMessage(`Enter a whole number from ${minDuration} to ${maxDuration} for each duration.`);
@@ -62,9 +63,13 @@ function Preferences({ preferences }: { preferences: AppPreferences }) {
             </div>
           ))}
         </div>
-        <label className="background-preference">
+        <label className="checkbox-preference">
           <input type="checkbox" name="keepRunningInBackground" defaultChecked={preferences.keepRunningInBackground} />
           Keep running in the background
+        </label>
+        <label className="checkbox-preference">
+          <input type="checkbox" name="showTimerOnCompletion" defaultChecked={preferences.showTimerOnCompletion} />
+          Show timer window when a timer ends
         </label>
         <div className="preferences-actions">
           <span className="preferences-status" role="status">{message}</span>

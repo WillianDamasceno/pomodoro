@@ -16,6 +16,12 @@ pub(crate) struct AppPreferences {
     durations: TimerDurations,
     #[serde(default)]
     pub(crate) keep_running_in_background: bool,
+    #[serde(default = "default_show_timer_on_completion")]
+    pub(crate) show_timer_on_completion: bool,
+}
+
+fn default_show_timer_on_completion() -> bool {
+    true
 }
 
 impl TimerDurations {

@@ -119,7 +119,7 @@ pub(super) fn is_available(app: &tauri::AppHandle) -> bool {
         .is_some_and(|tray| !tray.is_closed())
 }
 
-fn show_timer(app: &tauri::AppHandle, token: Option<&str>) -> tauri::Result<()> {
+pub(super) fn show_timer(app: &tauri::AppHandle, token: Option<&str>) -> tauri::Result<()> {
     let window = app
         .get_webview_window("main")
         .ok_or(tauri::Error::WindowNotFound)?

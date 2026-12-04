@@ -9,7 +9,10 @@ export const modes = {
 
 export type Mode = keyof typeof modes;
 export type TimerDurations = Record<Mode, number>;
-export type AppPreferences = TimerDurations & { keepRunningInBackground: boolean };
+export type AppPreferences = TimerDurations & {
+  keepRunningInBackground: boolean;
+  showTimerOnCompletion: boolean;
+};
 export const timerModes: Mode[] = ["focus", "shortBreak", "longBreak"];
 const durationStorageKey = "pomodoro.timer-durations";
 export const minDuration = 1;
@@ -39,6 +42,7 @@ export async function readPreferences(): Promise<AppPreferences> {
     shortBreak: durationFor("shortBreak"),
     longBreak: durationFor("longBreak"),
     keepRunningInBackground: saved?.keepRunningInBackground === true,
+    showTimerOnCompletion: saved?.showTimerOnCompletion !== false,
   };
 }
 
