@@ -116,6 +116,7 @@ function App({ initialDurations }: { initialDurations: TimerDurations }) {
   });
   const [devMode, setDevMode] = useState(false);
   const [trayControlsReady, setTrayControlsReady] = useState(false);
+  const appElement = useRef<HTMLDivElement>(null);
   const audioContext = useRef<AudioContext | null>(null);
   const completionDialog = useRef<HTMLDialogElement>(null);
   const { deadline, mode, remainingMs, rounds, speed, completions, completionMessage } = timer;
@@ -158,6 +159,16 @@ function App({ initialDurations }: { initialDurations: TimerDurations }) {
     })
       .catch((error) => console.error("Could not update the tray countdown", error));
   }, [action, awaitingConfirmation, minutesText, secondsText, trayControlsReady]);
+
+  useEffect(() => {
+    if (!trayControlsReady || !appElement.current) return;
+    const accent = getComputedStyle(appElement.current).getPropertyValue("--accent").trim();
+    const channels = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(accent);
+    if (!channels) return;
+    const color = channels.slice(1).map((channel) => Number.parseInt(channel, 16));
+    invoke("set_tray_icon_color", { color })
+      .catch((error) => console.error("Could not update the tray icon color", error));
+  }, [mode, trayControlsReady]);
 
   const onTrayTimerAction = useEffectEvent((action: TimerAction) => handleTimerAction(action));
 
@@ -330,7 +341,7 @@ function App({ initialDurations }: { initialDurations: TimerDurations }) {
   }
 
   return (
-    <div className="app" data-mode={mode}>
+    <div className="app" data-mode={mode} ref={appElement}>
       <main className="timer-panel" aria-label="Pomodoro timer">
         <div className="dial" style={{ "--progress": `${progress}turn` } as CSSProperties}>
           <div className="dial-face">

@@ -117,6 +117,46 @@ fn set_tray_countdown(
     Ok(())
 }
 
+#[cfg(desktop)]
+fn tray_icon_with_color(
+    image: &tauri::image::Image<'_>,
+    color: [u8; 3],
+) -> tauri::image::Image<'static> {
+    const TOMATO_COLOR: [u8; 3] = [174, 53, 40];
+    const LEAF_RED: i32 = 58;
+    let red_range = i32::from(TOMATO_COLOR[0]) - LEAF_RED;
+    let mut rgba = image.rgba().to_vec();
+    for pixel in rgba.chunks_exact_mut(4) {
+        // Recolor the tomato while preserving the leaf and their antialiased boundary.
+        let tomato_weight = (i32::from(pixel[0]) - LEAF_RED).clamp(0, red_range);
+        for (channel, (original, target)) in
+            pixel.iter_mut().zip(TOMATO_COLOR.into_iter().zip(color))
+        {
+            let adjustment = (i32::from(target) - i32::from(original)) * tomato_weight / red_range;
+            *channel = (i32::from(*channel) + adjustment).clamp(0, 255) as u8;
+        }
+    }
+    tauri::image::Image::new_owned(rgba, image.width(), image.height())
+}
+
+#[tauri::command]
+fn set_tray_icon_color(app: tauri::AppHandle, color: [u8; 3]) -> Result<(), String> {
+    #[cfg(desktop)]
+    if let Some(image) = app.default_window_icon() {
+        let icon = tray_icon_with_color(image, color);
+        #[cfg(target_os = "linux")]
+        linux_tray::set_icon(&app, &icon);
+        #[cfg(not(target_os = "linux"))]
+        if let Some(tray) = app.tray_by_id("pomodoro") {
+            tray.set_icon(Some(icon))
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = (app, color);
+    Ok(())
+}
+
 #[cfg(all(desktop, not(target_os = "linux")))]
 struct TrayTimerItems {
     menu: tauri::menu::Menu<tauri::Wry>,
@@ -571,6 +611,7 @@ pub fn run() {
             get_dev_mode,
             show_timer_on_completion,
             set_tray_countdown,
+            set_tray_icon_color,
             timer_preferences::load_preferences,
             timer_preferences::save_preferences
         ])

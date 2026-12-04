@@ -119,6 +119,13 @@ pub(super) fn is_available(app: &tauri::AppHandle) -> bool {
         .is_some_and(|tray| !tray.is_closed())
 }
 
+pub(super) fn set_icon(app: &tauri::AppHandle, image: &tauri::image::Image<'_>) {
+    if let Some(tray) = app.try_state::<ksni::blocking::Handle<PomodoroTray>>() {
+        let icon = to_tray_icon(image);
+        tray.update(move |tray| tray.icon = icon);
+    }
+}
+
 pub(super) fn show_timer(app: &tauri::AppHandle, token: Option<&str>) -> tauri::Result<()> {
     let window = app
         .get_webview_window("main")
@@ -136,11 +143,8 @@ pub(super) fn show_timer(app: &tauri::AppHandle, token: Option<&str>) -> tauri::
     Ok(())
 }
 
-pub(super) fn install_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let image = app.default_window_icon().ok_or_else(|| {
-        tauri::Error::InvalidIcon(std::io::Error::other("missing Pomodoro window icon"))
-    })?;
-    let icon = ksni::Icon {
+fn to_tray_icon(image: &tauri::image::Image<'_>) -> ksni::Icon {
+    ksni::Icon {
         width: image.width() as i32,
         height: image.height() as i32,
         data: image
@@ -148,10 +152,16 @@ pub(super) fn install_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::E
             .chunks_exact(4)
             .flat_map(|rgba| [rgba[3], rgba[0], rgba[1], rgba[2]])
             .collect(),
-    };
+    }
+}
+
+pub(super) fn install_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let image = app.default_window_icon().ok_or_else(|| {
+        tauri::Error::InvalidIcon(std::io::Error::other("missing Pomodoro window icon"))
+    })?;
     let tray = PomodoroTray {
         app: app.handle().clone(),
-        icon,
+        icon: to_tray_icon(image),
         time: String::new(),
         primary_action: TrayTimerAction::Start,
         controls_enabled: false,
