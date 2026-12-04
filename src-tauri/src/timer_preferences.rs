@@ -9,6 +9,15 @@ pub(crate) struct TimerDurations {
     long_break: u8,
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AppPreferences {
+    #[serde(flatten)]
+    durations: TimerDurations,
+    #[serde(default)]
+    pub(crate) keep_running_in_background: bool,
+}
+
 impl TimerDurations {
     fn is_valid(&self) -> bool {
         [self.focus, self.short_break, self.long_break]
@@ -25,22 +34,19 @@ fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub fn load_timer_durations(app: tauri::AppHandle) -> Result<Option<TimerDurations>, String> {
+pub fn load_preferences(app: tauri::AppHandle) -> Result<Option<AppPreferences>, String> {
     match fs::read(settings_path(&app)?) {
-        Ok(content) => Ok(serde_json::from_slice::<TimerDurations>(&content)
+        Ok(content) => Ok(serde_json::from_slice::<AppPreferences>(&content)
             .ok()
-            .filter(TimerDurations::is_valid)),
+            .filter(|preferences| preferences.durations.is_valid())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
 
 #[tauri::command]
-pub fn save_timer_durations(
-    app: tauri::AppHandle,
-    durations: TimerDurations,
-) -> Result<(), String> {
-    if !durations.is_valid() {
+pub fn save_preferences(app: tauri::AppHandle, preferences: AppPreferences) -> Result<(), String> {
+    if !preferences.durations.is_valid() {
         return Err("Timer durations must be between 1 and 99 minutes.".into());
     }
 
@@ -49,7 +55,8 @@ pub fn save_timer_durations(
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let mut pending =
         tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
-    serde_json::to_writer(pending.as_file_mut(), &durations).map_err(|error| error.to_string())?;
+    serde_json::to_writer(pending.as_file_mut(), &preferences)
+        .map_err(|error| error.to_string())?;
     pending
         .as_file()
         .sync_all()
@@ -59,7 +66,7 @@ pub fn save_timer_durations(
     if let Err(error) = app.emit_to(
         tauri::EventTarget::webview_window("main"),
         "timer-durations-changed",
-        durations,
+        preferences.durations,
     ) {
         eprintln!("Could not send updated timer durations: {error}");
     }

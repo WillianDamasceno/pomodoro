@@ -4,12 +4,12 @@ import {
   maxDuration,
   minDuration,
   modes,
-  saveTimerDurations,
+  savePreferences,
   timerModes,
-  type TimerDurations,
+  type AppPreferences,
 } from "./timerPreferences";
 
-function Preferences({ durations }: { durations: TimerDurations }) {
+function Preferences({ preferences }: { preferences: AppPreferences }) {
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -20,6 +20,7 @@ function Preferences({ durations }: { durations: TimerDurations }) {
       focus: Number(fields.get("focus")),
       shortBreak: Number(fields.get("shortBreak")),
       longBreak: Number(fields.get("longBreak")),
+      keepRunningInBackground: fields.has("keepRunningInBackground"),
     };
     if (!timerModes.every((mode) => isTimerDuration(next[mode]))) {
       setMessage(`Enter a whole number from ${minDuration} to ${maxDuration} for each duration.`);
@@ -27,10 +28,10 @@ function Preferences({ durations }: { durations: TimerDurations }) {
     }
     setSaving(true);
     try {
-      await saveTimerDurations(next);
+      await savePreferences(next);
       setMessage("Saved");
     } catch {
-      setMessage("Could not save your timer durations.");
+      setMessage("Could not save your preferences.");
     } finally {
       setSaving(false);
     }
@@ -53,7 +54,7 @@ function Preferences({ durations }: { durations: TimerDurations }) {
                   max={maxDuration}
                   step={1}
                   required
-                  defaultValue={durations[mode]}
+                  defaultValue={preferences[mode]}
                   aria-describedby={`${mode}-unit`}
                 />
                 <span id={`${mode}-unit`}>min</span>
@@ -61,6 +62,10 @@ function Preferences({ durations }: { durations: TimerDurations }) {
             </div>
           ))}
         </div>
+        <label className="background-preference">
+          <input type="checkbox" name="keepRunningInBackground" defaultChecked={preferences.keepRunningInBackground} />
+          Keep running in the background
+        </label>
         <div className="preferences-actions">
           <span className="preferences-status" role="status">{message}</span>
           <button className="primary-button" type="submit" disabled={saving}>Save</button>

@@ -155,9 +155,36 @@ fn open_preferences(app: &tauri::AppHandle) -> tauri::Result<()> {
     )
     .parent(&main_window)?
     .title("Preferences")
-    .inner_size(420.0, 300.0)
+    .inner_size(420.0, 330.0)
     .build()?;
     Ok(())
+}
+
+#[cfg(desktop)]
+fn close_timer_to_tray(window: &tauri::Window, event: &tauri::WindowEvent) {
+    let tauri::WindowEvent::CloseRequested { api, .. } = event else {
+        return;
+    };
+    if window.label() != "main" {
+        return;
+    }
+
+    let app = window.app_handle();
+    #[cfg(target_os = "linux")]
+    let tray_available = linux_tray::is_available(app);
+    #[cfg(not(target_os = "linux"))]
+    let tray_available = app.tray_by_id("pomodoro").is_some();
+    if tray_available
+        && timer_preferences::load_preferences(app.clone())
+            .ok()
+            .flatten()
+            .is_some_and(|preferences| preferences.keep_running_in_background)
+    {
+        match window.hide() {
+            Ok(()) => api.prevent_close(),
+            Err(error) => eprintln!("Failed to hide the timer window: {error}"),
+        }
+    }
 }
 
 #[cfg(all(desktop, not(target_os = "linux")))]
@@ -310,7 +337,10 @@ fn install_titlebar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.on_window_event(close_timer_to_tray);
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(DevMode::default())
@@ -319,8 +349,8 @@ pub fn run() {
             get_dev_mode,
             confirm_timer_completion,
             set_tray_countdown,
-            timer_preferences::load_timer_durations,
-            timer_preferences::save_timer_durations
+            timer_preferences::load_preferences,
+            timer_preferences::save_preferences
         ])
         .setup(|app| {
             let window = app

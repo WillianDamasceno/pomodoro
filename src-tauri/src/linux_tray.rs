@@ -110,6 +110,11 @@ pub(super) fn set_countdown(
     }
 }
 
+pub(super) fn is_available(app: &tauri::AppHandle) -> bool {
+    app.try_state::<ksni::blocking::Handle<PomodoroTray>>()
+        .is_some_and(|tray| !tray.is_closed())
+}
+
 fn show_timer(app: &tauri::AppHandle, token: Option<&str>) -> tauri::Result<()> {
     let window = app
         .get_webview_window("main")

@@ -9,6 +9,7 @@ export const modes = {
 
 export type Mode = keyof typeof modes;
 export type TimerDurations = Record<Mode, number>;
+export type AppPreferences = TimerDurations & { keepRunningInBackground: boolean };
 export const timerModes: Mode[] = ["focus", "shortBreak", "longBreak"];
 const durationStorageKey = "pomodoro.timer-durations";
 export const minDuration = 1;
@@ -19,11 +20,11 @@ export function isTimerDuration(value: unknown): value is number {
     && value >= minDuration && value <= maxDuration;
 }
 
-export async function readTimerDurations(): Promise<TimerDurations> {
-  let saved: Partial<Record<Mode, unknown>> | null = null;
+export async function readPreferences(): Promise<AppPreferences> {
+  let saved: Partial<Record<keyof AppPreferences, unknown>> | null = null;
   try {
     saved = isTauri()
-      ? await invoke<Partial<TimerDurations> | null>("load_timer_durations")
+      ? await invoke<Partial<AppPreferences> | null>("load_preferences")
       : JSON.parse(localStorage.getItem(durationStorageKey) ?? "null");
   } catch {
     // Missing, invalid, or unavailable storage falls back to the defaults.
@@ -37,14 +38,15 @@ export async function readTimerDurations(): Promise<TimerDurations> {
     focus: durationFor("focus"),
     shortBreak: durationFor("shortBreak"),
     longBreak: durationFor("longBreak"),
+    keepRunningInBackground: saved?.keepRunningInBackground === true,
   };
 }
 
-export async function saveTimerDurations(durations: TimerDurations) {
+export async function savePreferences(preferences: AppPreferences) {
   if (isTauri()) {
-    await invoke("save_timer_durations", { durations });
+    await invoke("save_preferences", { preferences });
   } else {
-    localStorage.setItem(durationStorageKey, JSON.stringify(durations));
+    localStorage.setItem(durationStorageKey, JSON.stringify(preferences));
   }
 }
 
@@ -53,7 +55,7 @@ export function watchTimerDurations(apply: (durations: TimerDurations) => void) 
   if (!isTauri()) {
     const storageChanged = (event: StorageEvent) => {
       if (event.key !== durationStorageKey && event.key !== null) return;
-      void readTimerDurations().then((durations) => {
+      void readPreferences().then((durations) => {
         if (!disposed) apply(durations);
       });
     };
@@ -71,7 +73,7 @@ export function watchTimerDurations(apply: (durations: TimerDurations) => void) 
   });
   // Read again after subscribing to catch a save made while the timer was opening.
   void listener.then(async () => {
-    const latest = await readTimerDurations();
+    const latest = await readPreferences();
     if (!disposed && !receivedChange) apply(latest);
   }, (error) => console.error("Could not watch timer durations", error));
 
