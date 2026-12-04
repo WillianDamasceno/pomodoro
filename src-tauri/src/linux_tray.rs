@@ -8,6 +8,7 @@ struct PomodoroTray {
     icon: ksni::Icon,
     time: String,
     primary_action: TrayTimerAction,
+    controls_enabled: bool,
 }
 
 impl PomodoroTray {
@@ -55,7 +56,7 @@ impl ksni::Tray for PomodoroTray {
             .map(|action| {
                 StandardItem {
                     label: action.label().into(),
-                    enabled: !self.time.is_empty() && action.is_enabled(self.primary_action),
+                    enabled: self.controls_enabled && action.is_enabled(self.primary_action),
                     visible: action.is_visible(self.primary_action),
                     activate: Box::new(move |tray: &mut Self| {
                         tray.dispatch(move |app| action.emit(app))
@@ -94,11 +95,17 @@ impl ksni::Tray for PomodoroTray {
     }
 }
 
-pub(super) fn set_countdown(app: &tauri::AppHandle, time: String, primary_action: TrayTimerAction) {
+pub(super) fn set_countdown(
+    app: &tauri::AppHandle,
+    time: String,
+    primary_action: TrayTimerAction,
+    controls_enabled: bool,
+) {
     if let Some(tray) = app.try_state::<ksni::blocking::Handle<PomodoroTray>>() {
         tray.update(|tray| {
             tray.time = time;
             tray.primary_action = primary_action;
+            tray.controls_enabled = controls_enabled;
         });
     }
 }
@@ -138,6 +145,7 @@ pub(super) fn install_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::E
         icon,
         time: String::new(),
         primary_action: TrayTimerAction::Start,
+        controls_enabled: false,
     };
     app.manage(tray.spawn()?);
     Ok(())

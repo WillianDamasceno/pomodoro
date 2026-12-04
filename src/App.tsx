@@ -24,6 +24,7 @@ type Timer = {
   speed: Speed;
   rounds: number;
   completions: number;
+  completionMessage: string | null;
   announcement: string;
 };
 
@@ -57,10 +58,12 @@ function updateTimer(timer: Timer, now: number): Timer {
   if (remainingMs > 0) return { ...timer, remainingMs };
 
   const next = advanceTimer(timer);
+  const announcement = `${modes[timer.mode].label} complete. ${modes[next.mode].label} is ready.`;
   return {
     ...next,
     completions: timer.completions + 1,
-    announcement: `${modes[timer.mode].label} complete. ${modes[next.mode].label} is ready.`,
+    completionMessage: `${announcement} Click OK to start the next timer.`,
+    announcement,
   };
 }
 
@@ -101,12 +104,15 @@ function App() {
     speed: 1,
     rounds: 0,
     completions: 0,
+    completionMessage: null,
     announcement: "",
   });
   const [devMode, setDevMode] = useState(false);
   const [trayControlsReady, setTrayControlsReady] = useState(false);
   const audioContext = useRef<AudioContext | null>(null);
-  const { deadline, mode, remainingMs, rounds, speed, completions } = timer;
+  const shownCompletion = useRef(0);
+  const { deadline, mode, remainingMs, rounds, speed, completions, completionMessage } = timer;
+  const awaitingConfirmation = completionMessage !== null;
   const isRunning = deadline !== null;
   const totalMs = modes[mode].minutes * 60_000;
   const seconds = Math.ceil(remainingMs / 1000);
@@ -129,9 +135,13 @@ function App() {
 
   useEffect(() => {
     if (!trayControlsReady) return;
-    invoke("set_tray_countdown", { time: `${minutesText}:${secondsText}`, primaryAction: action })
+    invoke("set_tray_countdown", {
+      time: `${minutesText}:${secondsText}`,
+      primaryAction: action,
+      controlsEnabled: !awaitingConfirmation,
+    })
       .catch((error) => console.error("Could not update the tray countdown", error));
-  }, [action, minutesText, secondsText, trayControlsReady]);
+  }, [action, awaitingConfirmation, minutesText, secondsText, trayControlsReady]);
 
   const onTrayTimerAction = useEffectEvent((action: TimerAction) => handleTimerAction(action));
 
@@ -212,6 +222,39 @@ function App() {
     if (completions > 0 && context?.state === "running") playChime(context);
   }, [completions]);
 
+  useEffect(() => {
+    if (completionMessage === null || shownCompletion.current === completions) return;
+    shownCompletion.current = completions;
+    const message = completionMessage;
+
+    async function confirmCompletion() {
+      let confirmed = false;
+      try {
+        confirmed = isTauri()
+          ? await invoke<boolean>("confirm_timer_completion", { message })
+          : window.confirm(message);
+      } catch (error) {
+        console.error("Could not show the timer completion dialog", error);
+      }
+
+      const now = Date.now();
+      setTimer((current) => {
+        if (current.completions !== completions || current.completionMessage === null) return current;
+        if (!confirmed) return { ...current, completionMessage: null };
+
+        return {
+          ...current,
+          completionMessage: null,
+          deadline: now + current.remainingMs / current.speed,
+          started: true,
+          announcement: `${modes[current.mode].label} started.`,
+        };
+      });
+    }
+
+    void confirmCompletion();
+  }, [completionMessage, completions]);
+
   useEffect(() => () => {
     const context = audioContext.current;
     audioContext.current = null;
@@ -233,12 +276,12 @@ function App() {
     const now = Date.now();
     setTimer((current) => {
       const updated = updateTimer(current, now);
+      if (updated.completionMessage !== null) return updated;
       if (request === "Reset") {
         return { ...updated, remainingMs: modes[updated.mode].minutes * 60_000, deadline: null, started: false };
       }
       if (request === "Skip") {
-        // If the timer just expired, start the step it already advanced to.
-        const next = updated.mode === mode ? advanceTimer(updated) : updated;
+        const next = advanceTimer(updated);
         return {
           ...next,
           deadline: now + next.remainingMs / next.speed,
@@ -276,7 +319,7 @@ function App() {
         </div>
 
         <div className="actions">
-          <button className="primary-button" type="button" onClick={() => handleTimerAction(action)}>
+          <button className="primary-button" type="button" disabled={awaitingConfirmation} onClick={() => handleTimerAction(action)}>
             <span className={isRunning ? "pause-icon" : "play-icon"} aria-hidden="true" />
             {action}
           </button>
@@ -284,11 +327,11 @@ function App() {
             className="secondary-button"
             type="button"
             onClick={() => handleTimerAction("Reset")}
-            disabled={!timer.started}
+            disabled={awaitingConfirmation || !timer.started}
           >
             Reset
           </button>
-          <button className="secondary-button" type="button" onClick={() => handleTimerAction("Skip")}>
+          <button className="secondary-button" type="button" disabled={awaitingConfirmation} onClick={() => handleTimerAction("Skip")}>
             Skip
           </button>
         </div>

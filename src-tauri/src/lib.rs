@@ -64,13 +64,28 @@ fn get_dev_mode(dev_mode: tauri::State<'_, DevMode>) -> bool {
 }
 
 #[tauri::command]
+async fn confirm_timer_completion(window: tauri::WebviewWindow, message: String) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+    let dialog = window
+        .dialog()
+        .message(message)
+        .title("Timer complete")
+        .buttons(MessageDialogButtons::Ok);
+    #[cfg(desktop)]
+    let dialog = dialog.parent(&window);
+    dialog.blocking_show()
+}
+
+#[tauri::command]
 fn set_tray_countdown(
     app: tauri::AppHandle,
     time: String,
     primary_action: TrayTimerAction,
+    controls_enabled: bool,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    linux_tray::set_countdown(&app, time, primary_action);
+    linux_tray::set_countdown(&app, time, primary_action, controls_enabled);
     #[cfg(all(desktop, not(target_os = "linux")))]
     if let Some(tray) = app.tray_by_id("pomodoro") {
         tray.set_tooltip(Some(format!("Pomodoro · {time}")))
@@ -82,11 +97,11 @@ fn set_tray_countdown(
     #[cfg(all(desktop, not(target_os = "linux")))]
     if let Some(items) = app.try_state::<TrayTimerItems>() {
         items
-            .update(primary_action)
+            .update(primary_action, controls_enabled)
             .map_err(|error| error.to_string())?;
     }
     #[cfg(not(desktop))]
-    let _ = (app, time, primary_action);
+    let _ = (app, time, primary_action, controls_enabled);
     Ok(())
 }
 
@@ -98,12 +113,12 @@ struct TrayTimerItems {
 
 #[cfg(all(desktop, not(target_os = "linux")))]
 impl TrayTimerItems {
-    fn update(&self, primary_action: TrayTimerAction) -> tauri::Result<()> {
+    fn update(&self, primary_action: TrayTimerAction, controls_enabled: bool) -> tauri::Result<()> {
         let mut position = 0;
         for (action, item) in &self.controls {
             let present = self.menu.get::<str>(item.id().as_ref()).is_some();
             if action.is_visible(primary_action) {
-                item.set_enabled(action.is_enabled(primary_action))?;
+                item.set_enabled(controls_enabled && action.is_enabled(primary_action))?;
                 if !present {
                     self.menu.insert(item, position)?;
                 }
@@ -295,11 +310,13 @@ fn install_titlebar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(DevMode::default())
         .invoke_handler(tauri::generate_handler![
             greet,
             get_dev_mode,
+            confirm_timer_completion,
             set_tray_countdown
         ])
         .setup(|app| {
